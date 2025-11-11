@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MZJ Chemistry Web Calculator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <meta name="description" content="Multi‑tool chemistry calculator: molar mass, molarity, dilution, pH (strong acid/base), ideal gas law." />
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <header class="max-w-5xl mx-auto px-4 py-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h1 class="text-2xl md:text-3xl font-bold">MZJ Chemistry Web Calculator</h1>
+      <div class="text-sm text-slate-500">UiTM • Chemometrics • Edu Tools</div>
+    </div>
+    <p class="mt-2 text-slate-600">A clean, fast, and mobile‑friendly set of chemistry mini‑calculators. Uses <span class="italic">litre</span> spelling for SI units (Malaysia).</p>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 pb-24">
+    <!-- Tabs -->
+    <div class="mb-4 flex flex-wrap gap-2" id="tabbar"></div>
+
+    <!-- Panels -->
+    <section id="panel-container" class="bg-white shadow rounded-2xl p-5 md:p-6 border border-slate-200"></section>
+
+    <!-- Footer -->
+    <footer class="mt-8 text-sm text-slate-500">
+      <p>Made for teaching & quick checks. Always verify for high‑stakes work. © <span id="year"></span> MZJ.</p>
+    </footer>
+  </main>
+
+  <script>
+    // ---------- Utility: Element masses (IUPAC rounded, common set) ----------
+    const ATOMIC_MASS = {
+      H: 1.008, He: 4.0026,
+      Li: 6.94, Be: 9.0122, B: 10.81, C: 12.011, N: 14.007, O: 15.999, F: 18.998, Ne: 20.180,
+      Na: 22.989, Mg: 24.305, Al: 26.982, Si: 28.085, P: 30.974, S: 32.06, Cl: 35.45, Ar: 39.948,
+      K: 39.098, Ca: 40.078, Sc: 44.956, Ti: 47.867, V: 50.942, Cr: 51.996, Mn: 54.938, Fe: 55.845,
+      Co: 58.933, Ni: 58.693, Cu: 63.546, Zn: 65.38, Ga: 69.723, Ge: 72.630, As: 74.922, Se: 78.971,
+      Br: 79.904, Kr: 83.798, Rb: 85.468, Sr: 87.62, Y: 88.906, Zr: 91.224, Nb: 92.906, Mo: 95.95,
+      Ru: 101.07, Rh: 102.91, Pd: 106.42, Ag: 107.87, Cd: 112.41, In: 114.82, Sn: 118.71,
+      Sb: 121.76, Te: 127.60, I: 126.90, Xe: 131.29, Cs: 132.91, Ba: 137.33, La: 138.91,
+      Ce: 140.12, Pr: 140.91, Nd: 144.24, Sm: 150.36, Eu: 151.96, Gd: 157.25, Tb: 158.93,
+      Dy: 162.50, Ho: 164.93, Er: 167.26, Tm: 168.93, Yb: 173.05, Lu: 174.97, Hf: 178.49,
+      Ta: 180.95, W: 183.84, Re: 186.21, Os: 190.23, Ir: 192.22, Pt: 195.08, Au: 196.97,
+      Hg: 200.59, Tl: 204.38, Pb: 207.2, Bi: 208.98, Po: 209, At: 210, Rn: 222
+    };
+
+    // ---------- Formula parser supporting parentheses & dot hydrates ----------
+    function parseFormula(formula) {
+      // Handle hydrates like CuSO4·5H2O or with '.'
+      const parts = formula.split(/[·\.]/);
+      const total = {};
+      for (const part of parts) {
+        const factorMatch = part.match(/^\s*(\d+)\s*(.*)$/);
+        let factor = 1, rest = part.trim();
+        if (factorMatch) { factor = parseFloat(factorMatch[1]); rest = factorMatch[2]; }
+        const sub = parseSubformula(rest);
+        for (const [el, n] of Object.entries(sub)) {
+          total[el] = (total[el] || 0) + n * factor;
+        }
+      }
+      return total;
+    }
+
+    function parseSubformula(s) {
+      let i = 0;
+      const stack = [{}];
+      while (i < s.length) {
+        const ch = s[i];
+        if (ch === '(') { stack.push({}); i++; }
+        else if (ch === ')') {
+          i++;
+          const num = readNumber(s, i); i = num.next;
+          const mult = num.value || 1;
+          const popped = stack.pop();
+          const top = stack[stack.length - 1];
+          for (const [el, n] of Object.entries(popped)) {
+            top[el] = (top[el] || 0) + n * mult;
+          }
+        } else if (/[A-Z]/.test(ch)) {
+          const { symbol, next } = readElement(s, i);
+          i = next;
+          const num = readNumber(s, i); i = num.next;
+          const count = num.value || 1;
+          const top = stack[stack.length - 1];
+          top[symbol] = (top[symbol] || 0) + count;
+        } else if (/\s/.test(ch)) { i++; }
+        else { throw new Error(`Unexpected character '${ch}' in formula`); }
+      }
+      if (stack.length !== 1) throw new Error('Unbalanced parentheses');
+      return stack[0];
+    }
+
+    function readElement(s, i) {
+      let symbol = s[i++];
+      if (i < s.length && /[a-z]/.test(s[i])) symbol += s[i++];
+      if (!ATOMIC_MASS[symbol]) throw new Error(`Unknown element: ${symbol}`);
+      return { symbol, next: i };
+    }
+
+    function readNumber(s, i) {
+      const m = s.slice(i).match(/^(\d+(?:\.\d+)*)/);
+      if (!m) return { value: null, next: i };
+      return { value: parseFloat(m[1]), next: i + m[1].length };
+    }
+
+    function molarMass(formula) {
+      const comp = parseFormula(formula);
+      let mm = 0;
+      for (const [el, n] of Object.entries(comp)) mm += ATOMIC_MASS[el] * n;
+      return { mm, composition: comp };
+    }
+
+    // ---------- UI Helpers ----------
+    function $(sel) { return document.querySelector(sel); }
+    function el(tag, cls = '', html = '') { const x = document.createElement(tag); if (cls) x.className = cls; if (html) x.innerHTML = html; return x; }
+    function pretty(obj) { return JSON.stringify(obj, null, 2); }
+
+    function setActiveTab(id) {
+      document.querySelectorAll('[data-tab]').forEach(b => {
+        b.classList.toggle('bg-indigo-600', b.dataset.tab === id);
+        b.classList.toggle('text-white', b.dataset.tab === id);
+        b.classList.toggle('bg-white', b.dataset.tab !== id);
+        b.classList.toggle('border', b.dataset.tab !== id);
+      });
+      // swap panel
+      const p = PANELS[id];
+      const container = $('#panel-container');
+      container.innerHTML = '';
+      container.appendChild(p.render());
+    }
+
+    // ---------- Panels ----------
+    const PANELS = {
+      molarMass: {
+        label: 'Molar Mass',
+        render() {
+          const root = el('div', 'space-y-4');
+          root.appendChild(el('p', 'text-sm text-slate-600', 'Enter a chemical formula (supports parentheses and hydrates, e.g., CuSO4·5H2O).'));
+          const row = el('div', 'flex flex-col md:flex-row gap-3');
+          const input = el('input', 'w-full md:flex-1 rounded-xl border-slate-300 focus:border-indigo-500 focus:ring-indigo-500', '');
+          input.placeholder = 'e.g., NaCl, Ca(OH)2, Fe2(SO4)3·9H2O';
+          const btn = el('button', 'px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700', 'Calculate');
+          const mmOut = el('div', 'text-lg font-semibold');
+          const compOut = el('pre', 'bg-slate-100 rounded-xl p-3 overflow-auto text-sm');
+          row.append(input, btn);
+          root.append(row, mmOut, compOut);
+          btn.addEventListener('click', () => {
+            try {
+              const { mm, composition } = molarMass(input.value.trim());
+              mmOut.textContent = `Molar mass = ${mm.toFixed(3)} g·mol⁻¹`;
+              compOut.textContent = pretty(composition);
+            } catch (e) {
+              mmOut.textContent = '';
+              compOut.textContent = e.message;
+            }
+          });
+          return root;
+        }
+      },
+
+      molarity: {
+        label: 'Molarity (M)',
+        render() {
+          const root = el('div', 'space-y-4');
+          root.appendChild(el('p', 'text-sm text-slate-600', 'Compute M from mass (g), formula, and volume (L). Or compute required mass given M & volume.'));
+
+          const grid = el('div', 'grid md:grid-cols-2 gap-4');
+
+          // Left: find M
+          const card1 = el('div', 'rounded-2xl border border-slate-200 p-4');
+          card1.appendChild(el('h3', 'font-semibold mb-2', 'Find M from mass + volume'));
+          const f1 = el('div', 'grid grid-cols-2 gap-3');
+          const f1_mass = el('input', 'rounded-xl border-slate-300', ''); f1_mass.placeholder = 'Mass (g)'; f1_mass.type='number'; f1_mass.step='any';
+          const f1_formula = el('input', 'rounded-xl border-slate-300 col-span-2', ''); f1_formula.placeholder = 'Formula (e.g., KOH)';
+          const f1_vol = el('input', 'rounded-xl border-slate-300', ''); f1_vol.placeholder = 'Volume (L)'; f1_vol.type='number'; f1_vol.step='any';
+          const f1_btn = el('button', 'col-span-2 px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700', 'Compute M');
+          const f1_out = el('div', 'mt-2 text-slate-700');
+          f1.append(f1_mass, f1_vol, f1_formula, f1_btn, f1_out); card1.appendChild(f1);
+
+          f1_btn.addEventListener('click', () => {
+            try {
+              const m = parseFloat(f1_mass.value);
+              const V = parseFloat(f1_vol.value);
+              const mm = molarMass(f1_formula.value.trim()).mm;
+              if (!(m>0) || !(V>0)) throw new Error('Please enter positive mass and volume.');
+              const n = m / mm;
+              const M = n / V; // mol·L^-1
+              f1_out.textContent = `M = ${M.toFixed(4)} mol·L⁻¹`;
+            } catch (e) { f1_out.textContent = e.message; }
+          });
+
+          // Right: find mass
+          const card2 = el('div', 'rounded-2xl border border-slate-200 p-4');
+          card2.appendChild(el('h3', 'font-semibold mb-2', 'Find mass for target M'));
+          const f2 = el('div', 'grid grid-cols-2 gap-3');
+          const f2_M = el('input', 'rounded-xl border-slate-300', ''); f2_M.placeholder = 'M (mol·L⁻¹)'; f2_M.type='number'; f2_M.step='any';
+          const f2_formula = el('input', 'rounded-xl border-slate-300 col-span-2', ''); f2_formula.placeholder = 'Formula (e.g., NaCl)';
+          const f2_V = el('input', 'rounded-xl border-slate-300', ''); f2_V.placeholder = 'Volume (L)'; f2_V.type='number'; f2_V.step='any';
+          const f2_btn = el('button', 'col-span-2 px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700', 'Compute mass');
+          const f2_out = el('div', 'mt-2 text-slate-700');
+          f2.append(f2_M, f2_V, f2_formula, f2_btn, f2_out); card2.appendChild(f2);
+
+          f2_btn.addEventListener('click', () => {
+            try {
+              const M = parseFloat(f2_M.value);
+              const V = parseFloat(f2_V.value);
+              const mm = molarMass(f2_formula.value.trim()).mm;
+              if (!(M>0) || !(V>0)) throw new Error('Please enter positive M and volume.');
+              const n = M * V;
+              const mass = n * mm;
+              f2_out.textContent = `Mass needed = ${mass.toFixed(3)} g`;
+            } catch (e) { f2_out.textContent = e.message; }
+          });
+
+          grid.append(card1, card2);
+          root.appendChild(grid);
+          return root;
+        }
+      },
+
+      dilution: {
+        label: 'Dilution (C₁V₁=C₂V₂)',
+        render() {
+          const root = el('div', 'space-y-4');
+          root.appendChild(el('p', 'text-sm text-slate-600', 'Leave one box empty — the calculator solves for it. Volumes in litre (L), concentration in mol·L⁻¹ or any consistent unit.'));
+          const grid = el('div', 'grid md:grid-cols-4 gap-3');
+          const c1 = el('input', 'rounded-xl border-slate-300', ''); c1.placeholder='C₁'; c1.type='number'; c1.step='any';
+          const v1 = el('input', 'rounded-xl border-slate-300', ''); v1.placeholder='V₁ (L)'; v1.type='number'; v1.step='any';
+          const c2 = el('input', 'rounded-xl border-slate-300', ''); c2.placeholder='C₂'; c2.type='number'; c2.step='any';
+          const v2 = el('input', 'rounded-xl border-slate-300', ''); v2.placeholder='V₂ (L)'; v2.type='number'; v2.step='any';
+          const btn = el('button', 'md:col-span-4 px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700', 'Solve');
+          const out = el('div', 'md:col-span-4 text-slate-700');
+          grid.append(c1, v1, c2, v2, btn, out);
+          root.appendChild(grid);
+
+          btn.addEventListener('click', () => {
+            const vals = [c1, v1, c2, v2].map(x => x.value === '' ? null : parseFloat(x.value));
+            const emptyIdx = vals.findIndex(v => v === null);
+            if (emptyIdx === -1) { out.textContent = 'Leave exactly one field blank to solve.'; return; }
+            const [C1,V1,C2,V2] = vals;
+            try {
+              let ans;
+              if (emptyIdx === 0) ans = (C2*V2)/V1;
+              if (emptyIdx === 1) ans = (C2*V2)/C1;
+              if (emptyIdx === 2) ans = (C1*V1)/V2;
+              if (emptyIdx === 3) ans = (C1*V1)/C2;
+              const labels = ['C₁','V₁','C₂','V₂'];
+              out.textContent = `${labels[emptyIdx]} = ${Number(ans).toPrecision(6)} (same units as inputs)`;
+            } catch { out.textContent = 'Please enter valid numbers.'; }
+          });
+          return root;
+        }
+      },
+
+      pH: {
+        label: 'pH (strong acid/base)',
+        render() {
+          const root = el('div', 'space-y-4');
+          root.appendChild(el('p', 'text-sm text-slate-600', 'Assumes complete dissociation (e.g., HCl, HNO₃, NaOH, KOH). For polyprotic strong acids, set equivalents of H⁺ released.'));
+          const row = el('div', 'grid md:grid-cols-5 gap-3');
+          const type = el('select', 'rounded-xl border-slate-300');
+          type.innerHTML = '<option value="acid">Acid</option><option value="base">Base</option>';
+          const conc = el('input', 'rounded-xl border-slate-300', ''); conc.placeholder='Concentration (mol·L⁻¹)'; conc.type='number'; conc.step='any';
+          const equiv = el('input', 'rounded-xl border-slate-300', ''); equiv.placeholder='Equivalents (e.g., 1 or 2)'; equiv.type='number'; equiv.step='any'; equiv.value='1';
+          const btn = el('button', 'px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 md:col-span-2', 'Compute pH');
+          const out = el('div', 'md:col-span-5 text-lg font-semibold');
+          row.append(type, conc, equiv, btn, out);
+          root.appendChild(row);
+          btn.addEventListener('click', () => {
+            const C = parseFloat(conc.value);
+            const n = parseFloat(equiv.value || '1');
+            if (!(C>0) || !(n>0)) { out.textContent = 'Enter positive concentration and equivalents.'; return; }
+            if (type.value === 'acid') {
+              const H = C * n;
+              const pH = -Math.log10(H);
+              out.textContent = `pH = ${pH.toFixed(3)} (pOH = ${(14 - pH).toFixed(3)})`;
+            } else {
+              const OH = C * n;
+              const pOH = -Math.log10(OH);
+              const pH = 14 - pOH;
+              out.textContent = `pH = ${pH.toFixed(3)} (pOH = ${pOH.toFixed(3)})`;
+            }
+          });
+          return root;
+        }
+      },
+
+      igl: {
+        label: 'Ideal Gas Law (PV=nRT)',
+        render() {
+          const root = el('div', 'space-y-4');
+          root.appendChild(el('p', 'text-sm text-slate-600', 'Use R = 0.082057 L·atm·mol⁻¹·K⁻¹. Leave one field empty to solve for it.'));
+          const grid = el('div', 'grid md:grid-cols-6 gap-3');
+          const P = el('input', 'rounded-xl border-slate-300', ''); P.placeholder='P (atm)'; P.type='number'; P.step='any';
+          const V = el('input', 'rounded-xl border-slate-300', ''); V.placeholder='V (L)'; V.type='number'; V.step='any';
+          const n = el('input', 'rounded-xl border-slate-300', ''); n.placeholder='n (mol)'; n.type='number'; n.step='any';
+          const T = el('input', 'rounded-xl border-slate-300', ''); T.placeholder='T (K)'; T.type='number'; T.step='any';
+          const R = 0.082057;
+          const btn = el('button', 'md:col-span-2 px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700', 'Solve');
+          const out = el('div', 'md:col-span-6 text-slate-700');
+          grid.append(P,V,n,T,btn,out);
+          root.appendChild(grid);
+          btn.addEventListener('click', () => {
+            const vals = [P,V,n,T].map(x => x.value === '' ? null : parseFloat(x.value));
+            const empty = vals.findIndex(v => v === null);
+            if (empty === -1) { out.textContent = 'Leave exactly one field blank.'; return; }
+            const [p,v,m,t] = vals;
+            let ans; const names=['P','V','n','T'];
+            try {
+              if (empty===0) ans = (m*R*t)/v;
+              if (empty===1) ans = (m*R*t)/p;
+              if (empty===2) ans = (p*v)/(R*t);
+              if (empty===3) ans = (p*v)/(m*R);
+              out.textContent = `${names[empty]} = ${Number(ans).toPrecision(6)} (${names[empty]==='P'?'atm':names[empty]==='V'?'L':names[empty]==='n'?'mol':'K'})`;
+            } catch { out.textContent='Please enter valid numbers.'; }
+          });
+          return root;
+        }
+      },
+
+      triangle: {
+        label: 'Mass–Moles–Molar Mass',
+        render() {
+          const root = el('div', 'space-y-4');
+          root.appendChild(el('p', 'text-sm text-slate-600', 'Enter any two and solve for the third. m = n·M.'));
+          const grid = el('div', 'grid md:grid-cols-6 gap-3');
+          const m = el('input','rounded-xl border-slate-300',''); m.placeholder='Mass m (g)'; m.type='number'; m.step='any';
+          const n = el('input','rounded-xl border-slate-300',''); n.placeholder='Amount n (mol)'; n.type='number'; n.step='any';
+          const M = el('input','rounded-xl border-slate-300',''); M.placeholder='Molar mass M (g·mol⁻¹)'; M.type='number'; M.step='any';
+          const btn = el('button','md:col-span-3 px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700','Solve');
+          const out = el('div','md:col-span-6 text-slate-700');
+          grid.append(m,n,M,btn,out); root.appendChild(grid);
+          btn.addEventListener('click',()=>{
+            const vals=[m,n,M].map(x=>x.value===''?null:parseFloat(x.value));
+            const missing=vals.filter(v=>v===null).length;
+            if(missing!==1){ out.textContent='Leave exactly one field empty.'; return; }
+            let [mmol, nval, Mval]=vals;
+            if(mmol===null){ // m = n*M
+              out.textContent=`m = ${(nval*Mval).toFixed(4)} g`;
+            } else if(nval===null){
+              out.textContent=`n = ${(mmol/Mval).toFixed(6)} mol`;
+            } else { // M missing
+              out.textContent=`M = ${(mmol/nval).toFixed(4)} g·mol⁻¹`;
+            }
+          });
+          return root;
+        }
+      }
+    };
+
+    // ---------- Build Tab Bar ----------
+    const tabbar = document.getElementById('tabbar');
+    Object.entries(PANELS).forEach(([id, p], idx) => {
+      const b = el('button','px-4 py-2 rounded-xl bg-white border text-slate-700 hover:bg-slate-100');
+      b.dataset.tab = id; b.textContent = p.label;
+      b.addEventListener('click', () => setActiveTab(id));
+      tabbar.appendChild(b);
+      if (idx===0) setTimeout(()=>setActiveTab(id));
+    });
+
+    // ---------- Footer year ----------
+    document.getElementById('year').textContent = new Date().getFullYear();
+  </script>
+</body>
+</html>
